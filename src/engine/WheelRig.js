@@ -51,6 +51,7 @@ export class WheelRig {
   this.model=model;this.carId=carId;this.wheels=[];this.lastAngle=0;
   const visual=model.userData.redlineVisual;
   let nodes=carId==='amg'?splitAmgTires(model):WHEELS[carId]?.map(name=>model.getObjectByName(name))||[];
+  if(carId.startsWith('club'))nodes=[-1,1].flatMap(end=>[-1,1].map(side=>model.getObjectByName('axle'+side+':'+end)));
   if(carId==='ccxr'){
    // The imported CCXR tire groups share a distant parent origin. Give each
    // group a pivot at its actual axle, preserving its world transform.

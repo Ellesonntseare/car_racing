@@ -16,12 +16,12 @@ export function createUI(){
    </header>
    <main class="ui-layer">
     <section id="page-home" class="screen home-screen" aria-label="Home">
-     <div class="home-left"><div class="eyebrow">THE ROAD IS YOURS</div>
+     <div class="home-left"><div class="eyebrow">${CARS[0].id==='club0'?'REDLINE CLUB · SUNSET RIDGE':'THE ROAD IS YOURS'}</div>
       <h1>OWN THE<br/><em>STREETS.</em></h1>
       <p>Pick your car. Find your line. Own the next lap.</p>
       <button id="quick-drive" class="action-main">▶ &nbsp; START DRIVING <span>↗</span></button>
       <button data-nav="multiplayer" class="action-secondary">◎ &nbsp; RACE WITH FRIENDS <span>→</span></button>
-      <div class="home-stats"><div><b>${String(CARS.length).padStart(2,'0')}</b><small>CARS</small></div><div><b>${String(MAPS.length).padStart(2,'0')}</b><small>ROADS</small></div><div><b>04</b><small>CAMERA VIEWS</small></div></div>
+      <div class="home-stats"><div><b>${String(CARS.length).padStart(2,'0')}</b><small>CARS</small></div><div><b>${String(MAPS.length).padStart(2,'0')}</b><small>${MAPS.length===1?'ROAD':'ROADS'}</small></div><div><b>04</b><small>CAMERA VIEWS</small></div></div>
        <div class="home-bottom">WASD TO DRIVE <span class="pipe">|</span> C CAMERA <span class="pipe">|</span> SHIFT NITRO</div>
      </div>
      <div class="right-caption"><span class="eyebrow">YOUR CAR</span><strong id="home-car-name">F40 COMPETIZIONE</strong><span id="home-car-brand">FERRARI</span><button data-nav="garage">ENTER GARAGE ↗</button></div>

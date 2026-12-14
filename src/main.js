@@ -14,14 +14,14 @@ const el=id=>document.getElementById(id);
 const query=(s)=>document.querySelector(s);
 const all=(s)=>[...document.querySelectorAll(s)];
 const safeText=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const STORE='redline_0_1_settings';
+const STORE=CARS[0].id==='club0'?'redline_club_settings':'redline_0_1_settings';
 const saved=sanitizeSettings(readStoredObject(localStorage,STORE),{carIds:CARS.map(c=>c.id),mapIds:MAPS.map(m=>m.id),defaultCarId:CARS[0].id,defaultMapId:MAPS[0].id});
 const STYLE_DEFAULT={paint:'#a9adb9',finish:'gloss',rim:'stock',glass:'stock',caliper:'stock'};
 const TUNE_DEFAULT={engine:0,handling:0,brakes:0};
 const appearances=saved.appearances&&typeof saved.appearances==='object'?saved.appearances:{};
 const tunings=saved.tunings&&typeof saved.tunings==='object'?saved.tunings:{};
-const activeId=saved.carId||'f40';
-const initialStyle={...STYLE_DEFAULT,...(appearances[activeId]||{paint:saved.paint||STYLE_DEFAULT.paint})};
+const activeId=saved.carId||CARS[0].id;
+const initialStyle={...STYLE_DEFAULT,paint:findCar(activeId).accent,...(appearances[activeId]||{paint:saved.paint||findCar(activeId).accent})};
 const model={page:'home',carId:activeId,mapId:findMap(saved.mapId).id,paint:initialStyle.paint,style:initialStyle,appearances,tunings,orientation:0,raceMode:false,
  tuning:{...TUNE_DEFAULT,...(tunings[activeId]||saved.tuning||{})},studio:{lighting:'redline',autoOrbit:true,zoom:6.4,...saved.studio},name:saved.name||'Racer',paused:false,session:false,ready:false,lobby:null,createMode:true,music:saved.music};
 model.appearances[activeId]={...model.style};model.tunings[activeId]={...model.tuning};
@@ -203,7 +203,7 @@ function assetError(error){
 }
 async function selectCar(id){
  model.appearances[model.carId]={...model.style};model.tunings[model.carId]={...model.tuning};
- model.carId=id;model.style={...STYLE_DEFAULT,...(model.appearances[id]||{})};model.paint=model.style.paint;
+ model.carId=id;model.style={...STYLE_DEFAULT,paint:findCar(id).accent,...(model.appearances[id]||{})};model.paint=model.style.paint;
  model.tuning={...TUNE_DEFAULT,...(model.tunings[id]||{})};game.tuning=model.tuning;
  save();syncCarLabels();
  try{await game.loadCar(id,{tint:model.paint,style:model.style,orientation:model.orientation});syncAppearanceSupport();}catch(e){assetError(e);}

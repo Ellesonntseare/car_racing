@@ -172,7 +172,8 @@ export class Game3D {
   this.garageCollection=null;
   this.clearNos();
   this.mapRoot.visible=this.view==='garage'||this.view==='drive';
-  const metrics=normalizeScene(root,isGarage?GARAGE.span:chosen.span);
+  root.updateMatrixWorld(true);
+  const metrics=requested==='ridge'?{bounds:new THREE.Box3().setFromObject(root)}:normalizeScene(root,isGarage?GARAGE.span:chosen.span);
   root.userData.mapRoot=true;
   this.lastImpact=null;this.lastContact=null;
   this.allMeshes=prepMeshes(root);
@@ -206,7 +207,8 @@ export class Game3D {
   this.garageLights.forEach(l=>l.visible=isGarage);
   this.sun.intensity=isGarage?1:2.0;
   this.scene.environment=isGarage?this.garageReflection.texture:null;
-  this.scene.background=new THREE.Color(isGarage?'#080b12':'#0a1123');
+  this.scene.background=new THREE.Color(requested==='ridge'?'#ffb586':isGarage?'#080b12':'#0a1123');
+  if(requested==='ridge')this.scene.fog.color.set('#c49aa0');
   this.mapSpan=Math.max(metrics.bounds.max.x-metrics.bounds.min.x,metrics.bounds.max.z-metrics.bounds.min.z);
   this.state=createVehicleState();this.currentGround=0;this.cameraGroundHeight=null;
   if(isGarage){

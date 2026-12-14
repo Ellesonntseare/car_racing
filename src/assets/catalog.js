@@ -1,3 +1,4 @@
+import {practice,practiceCars,circuit,registerPractice} from './practice.js';
 // These filenames were verified from the user's HTTPS directory listing on 19 October 2026.
 // Not included in this repository: GLBs are served at runtime through server/index.js.
 export const CARS = [
@@ -17,5 +18,11 @@ export const GARAGE = { file:'garage__warehouse.glb', span:40 };
 export const NOS = { file:'NOS.glb' };
 export const DRIVER = { file:'race_driver.glb' };
 export const ASSET_FILES = [...CARS, ...MAPS, GARAGE, NOS, DRIVER].map(a=>a.file);
+if(practice){
+ registerPractice();
+ CARS.splice(0,CARS.length,...practiceCars);
+ MAPS.splice(0,MAPS.length,circuit);
+ GARAGE.file='club-garage';NOS.file='club-nos';
+}
 export const findCar = (id) => CARS.find(a=>a.id===id) || CARS[0];
 export const findMap = (id) => MAPS.find(a=>a.id===id) || MAPS[0];

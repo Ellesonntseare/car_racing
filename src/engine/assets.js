@@ -1,3 +1,4 @@
+import {clubScene} from './ClubModels.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
@@ -37,6 +38,7 @@ export function assetUrl(filename){
  return `${origin}/assets/${encodeURIComponent(filename)}`;
 }
 export async function getGLB(filename,onProgress){
+ const local=clubScene(filename);if(local)return local;
  if(onProgress&&!completed.has(filename)){
   if(!subscribers.has(filename))subscribers.set(filename,new Set());
   subscribers.get(filename).add(onProgress);
