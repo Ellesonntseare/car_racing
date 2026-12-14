@@ -4,6 +4,7 @@ import { AudioEngine } from './AudioEngine.js';
 import { createVehicleState,vehicleStep,resolveContact,distance3,sanitizeControls } from '../shared/physics.js';
 import { CARS,MAPS,GARAGE,NOS,findCar,findMap } from '../assets/catalog.js';
 import { classifyDriveableMeshes,findTrackSpawn } from './road.js';
+import {SceneChunks,Quality,vehicleDetail} from './Performance.js';
 import { CollisionInspector } from './CollisionInspector.js';
 import { TrackWorld } from './TrackWorld.js';
 import { FixedStepper } from '../shared/FixedStepper.js';
@@ -27,7 +28,9 @@ export class Game3D {
   this.host=host;this.onStatus=onStatus;this.onTelemetry=onTelemetry;this.onLap=onLap;this.onPickup=onPickup;this.onNosSites=onNosSites;this.onNosClaim=onNosClaim;
   this.renderer=new THREE.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});
   this.mobile=matchMedia('(pointer:coarse)').matches;
-  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,this.mobile?1:1.35));
+  this.quality=new Quality();
+  this.baseRatio=Math.min(window.devicePixelRatio||1,this.mobile?1:1.35);
+  this.renderer.setPixelRatio(this.baseRatio);
   this.renderer.setSize(host.clientWidth,host.clientHeight);
   this.renderer.shadowMap.enabled=true;
   this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -192,7 +195,7 @@ export class Game3D {
   this.trackWorld=isGarage?null:new TrackWorld(this.allMeshes,this.roadMeshes,{groundMeshes:classified.ground});
   if(this.trackWorld)this.minimap?.setWorld(this.trackWorld);
   this.keepOnRoad=false;
-  this.prepareDistanceCulling();
+  this.chunks=new SceneChunks(this.allMeshes,root);
   this.roadQuality=classified.explicit.length?'named-road':classified.terrain.length?'terrain-fallback':'unknown-surfaces';
   this.map=isGarage?this.map:chosen;
   // In gameplay the camera sees only the next stretch of road, not an overview
@@ -271,27 +274,9 @@ export class Game3D {
  setNosState(cooldowns){for(const [index,readyAt] of cooldowns.entries())this.setNosCooldown(index,readyAt);}
  rejectNosClaim(index){const item=this.nosItems[index];if(item)item.pending=false;}
  grantNos(index,readyAt,resources=null){this.setNosCooldown(index,readyAt);if(resources)Object.assign(this.state,resources);else applyNosPickup(this.state,this.car);this.onPickup();}
- prepareDistanceCulling(){
-  this.distanceCull=[];
-  const maxDistance=360;
-  for(const mesh of this.allMeshes){
-   if(!mesh.visible||!mesh.isMesh)continue;
-   const box=new THREE.Box3().setFromObject(mesh);
-   const dimensions=box.getSize(new THREE.Vector3());
-   // Huge track/terrain meshes must remain visible: they can extend under the car.
-   const radius=Math.hypot(dimensions.x,dimensions.z)*.5;
-   if(radius>maxDistance||!Number.isFinite(radius))continue;
-   const center=box.getCenter(new THREE.Vector3());
-   this.distanceCull.push({mesh,x:center.x,z:center.z,radius});
-  }
- }
  updateDistanceCulling(){
-  if(!this.distanceCull)return;
-  const x=this.state.x,z=this.state.z;
-  const maxDistance=Math.min(430,this.camera.far*.82);
-  for(const {mesh,x:mx,z:mz,radius} of this.distanceCull){
-   mesh.visible=(x-mx)**2+(z-mz)**2<(maxDistance+radius)**2;
-  }
+  const range=[430,330,240][this.quality.level];
+  this.chunks?.update(this.state.x,this.state.z,Math.min(range,this.camera.far*.82));
  }
  /** Scan the actual imported roads on EACH map; do not drop the car at map origin. */
  findSpawn(){
@@ -423,7 +408,7 @@ export class Game3D {
  updateCar(dt){
   const simulationCar={...this.car,wheelbase:this.wheelRig?.profile.wheelbase,acceleration:this.car.acceleration+this.tuning.engine*.24,handling:this.car.handling+this.tuning.handling*.3,brake:this.car.brake+this.tuning.brakes*.25,speedBonus:this.tuning.engine*4};
   if(this.view==='drive'&&this.driveReady&&!this.loadingDrive&&!this.paused&&(!this.raceStart||Date.now()>=this.raceStart)){
-   if(this.raceMode){this.raceElapsed+=dt;this.raceBots?.update(dt,true);}
+   if(this.raceMode){this.raceElapsed+=dt;this.raceBots?.update(dt,true,this.state);}
    const previous={...this.state};
    vehicleStep(this.state,this.input,simulationCar,dt);
    if(this.trackWorld){
@@ -534,7 +519,7 @@ export class Game3D {
     const ray=desired.clone().sub(focus),distance=ray.length();
     if(distance>1){
      this.cameraCollisionRay.set(focus,ray.normalize());this.cameraCollisionRay.near=.35;this.cameraCollisionRay.far=distance;
-     const obstruction=this.cameraCollisionRay.intersectObjects(this.allMeshes,false).find(hit=>hit.distance>.75);
+     const obstruction=this.cameraCollisionRay.intersectObjects(this.chunks?.near(this.cameraCollisionRay)||this.allMeshes,false).find(hit=>hit.distance>.75);
      if(obstruction)desired.copy(focus).addScaledVector(ray,Math.max(.65,obstruction.distance-.4));
     }
    }
@@ -580,7 +565,7 @@ export class Game3D {
     this.cameraCollisionRay.set(focus,rayVector.multiplyScalar(1/length));
     this.cameraCollisionRay.near=.4;
     this.cameraCollisionRay.far=length;
-    const collision=this.cameraCollisionRay.intersectObjects(this.allMeshes,false).find(hit=>hit.distance>2);
+    const collision=this.cameraCollisionRay.intersectObjects(this.chunks?.near(this.cameraCollisionRay)||this.allMeshes,false).find(hit=>hit.distance>2);
     if(collision)desired.copy(focus).addScaledVector(this.cameraCollisionRay.ray.direction,Math.max(2,collision.distance-.6));
    }
   }
@@ -599,7 +584,7 @@ export class Game3D {
     this.cameraCollisionRay.set(this.camera.position,direction.multiplyScalar(1/length));
     this.cameraCollisionRay.near=.05;
     this.cameraCollisionRay.far=length-.5;
-    const obstruction=this.cameraCollisionRay.intersectObjects(this.allMeshes,false)[0];
+    const obstruction=this.cameraCollisionRay.intersectObjects(this.chunks?.near(this.cameraCollisionRay)||this.allMeshes,false)[0];
     if(obstruction){
      this.camera.position.y=Math.max(this.camera.position.y,obstruction.point.y+2.75);
      this.camera.lookAt(focus);
@@ -632,7 +617,7 @@ export class Game3D {
    const target=this.peerStates.get(id);
    if(target){group.position.set(target.x,target.y,target.z);group.rotation.y=target.heading;}
    if(!this.peerTracks.has(id))this.peerTracks.set(id,new PeerInterpolator());
-   group.visible=!!target;this.scene.add(group);this.peers.set(id,{group,sprite,obj,appearance:JSON.stringify(appearance),interpolator:this.peerTracks.get(id),target:target||{x:0,y:0,z:0,heading:0},carId,halfWidth,wheelRig});
+   group.visible=!!target;this.scene.add(group);this.peers.set(id,{group,sprite,obj,detail:vehicleDetail(obj),appearance:JSON.stringify(appearance),interpolator:this.peerTracks.get(id),target:target||{x:0,y:0,z:0,heading:0},carId,halfWidth,wheelRig});
   })();
   this.pendingPeers.set(id,promise);
   try{await promise;}finally{if(this.pendingPeers.get(id)===promise)this.pendingPeers.delete(id);}
@@ -659,6 +644,7 @@ export class Game3D {
   if(!peer.group.visible)continue;
   const target=peer.interpolator.sample(performance.now())||peer.target;
   peer.group.position.x=target.x;peer.group.position.z=target.z;
+  peer.detail(Math.hypot(target.x-this.state.x,target.z-this.state.z));
   const pose={x:target.x,z:target.z,y:target.y,heading:target.heading};
   const contact=this.trackWorld?.support(pose,peer.halfWidth,1.65,!this.keepOnRoad,peer.wheelRig.profile);
   const center=contact?null:this.trackWorld?.surface(pose.x,pose.z,pose.y,false,!this.keepOnRoad);
@@ -675,7 +661,13 @@ export class Game3D {
    this.updateCar(step);
   });
   this.renderCar(dt,alpha);this.updatePeers(dt);this.updateCamera(dt);
-  const shadowTarget=this.carRoot.position.clone(),texel=180/this.sun.shadow.mapSize.x;
+  if(this.view==='drive'&&this.driveReady&&!this.paused&&this.quality.sample(elapsed)){
+   const level=this.quality.level;
+   this.renderer.setPixelRatio(this.baseRatio*[1,.85,.7][level]);
+   this.renderer.shadowMap.enabled=level<2;
+   if(this.scene.fog)this.scene.fog.far=[480,320,230][level];
+  }
+  const shadowTarget=temp.copy(this.carRoot.position),texel=180/this.sun.shadow.mapSize.x;
   shadowTarget.x=Math.round(shadowTarget.x/texel)*texel;shadowTarget.z=Math.round(shadowTarget.z/texel)*texel;
   this.sun.target.position.copy(shadowTarget);this.sun.position.copy(shadowTarget).add(this.sunOffset);
   if(this.diagnosticEnabled&&this.view==='drive'&&this.trackWorld){
@@ -710,6 +702,7 @@ export class Game3D {
    `Camera y: ${this.camera.position.y.toFixed(1)} | POV: ${this.cameraMode}`,
    `Car projected (x/y/z): ${v?.clip?.join(', ')||'unknown'}`,
    `Ready: ${this.driveReady} | Scene meshes: ${this.allMeshes?.length||0}`,
+   'Graphics tier '+(3-this.quality.level)+' | Calls '+this.renderer.info.render.calls+' | Triangles '+this.renderer.info.render.triangles,
    'Tyres: '+(this.state.tyres?.join(' / ')||'-'),
    'Last impact: '+(this.lastImpact?.detail||'none'),
    'Green road | Yellow terrain | Red wall | Pink impact | Blue tyres',
@@ -717,5 +710,5 @@ export class Game3D {
    `If car remains hidden, send a screenshot of THIS overlay and the console.`
   ].join('\n');
  }
- destroy(){this.inspector?.dispose();this.running=false;this.audio.dispose();this.resizeObserver.disconnect();this.clearPeers();this.clearRaceBots();this.clearCheckpoints();this.clearNos();for(const child of [...this.mapRoot.children])disposeOwnedResources(child);if(this.ghostCar)disposeOwnedResources(this.ghostCar);disposeOwnedResources(this.carRoot);this.garageReflection.dispose();this.renderer.dispose();}
+ destroy(){this.textureDecoder?.dispose();this.inspector?.dispose();this.running=false;this.audio.dispose();this.resizeObserver.disconnect();this.clearPeers();this.clearRaceBots();this.clearCheckpoints();this.clearNos();for(const child of [...this.mapRoot.children])disposeOwnedResources(child);if(this.ghostCar)disposeOwnedResources(this.ghostCar);disposeOwnedResources(this.carRoot);this.garageReflection.dispose();this.renderer.dispose();}
 }

@@ -1,4 +1,5 @@
 import './style.css';
+import {initTextures} from './engine/compressed.js';
 import { createUI } from './ui/template.js';
 import { Game3D } from './engine/Game3D.js';
 import { MultiplayerClient } from './net/MultiplayerClient.js';
@@ -63,6 +64,7 @@ const game=new Game3D(el('world'),{onStatus:setStatus,onLap:lap=>{
   el('race-order').textContent=order.map(entry=>`${entry.position} ${entry.player?'YOU':entry.name}`).join(' · ');
  }
 }});
+game.textureDecoder=initTextures(game.renderer);
 game.setStudio(model.studio);game.tuning=model.tuning;
 const client=new MultiplayerClient(onServerMessage,()=>{});
 const touchState={left:false,right:false,throttle:false,brake:false,drift:false,nitro:false};

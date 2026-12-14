@@ -17,6 +17,8 @@ function treeTile(mesh){
 // World-space triangles indexed in X/Z cells. No dependence on render visibility.
 export class TrackWorld {
  constructor(meshes,roads,{cellSize=12,groundMeshes=[]}={}){
+  this.scratch={seen:new Set(),box:new THREE.Box3(),triangle:new THREE.Triangle(),
+   inverse:new THREE.Quaternion(),angles:new THREE.Euler(),center:new THREE.Vector3()};
   this.cellSize=cellSize;this.cells=new Map();this.triangleCount=0;this.roadTriangles=[];this.groundTriangles=[];
   const roadSet=new Set(roads),groundSet=new Set(groundMeshes),a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
   for(const mesh of meshes){
@@ -96,14 +98,17 @@ export class TrackWorld {
  blocked(pose,width=1.25,length=2.3,height=1.25){
   this.lastObstacle=null;this.lastObstacleNormal=null;this.lastObstacleTriangle=null;
   const tilted=pose.pitch||pose.roll;
-  const radius=Math.hypot(width,length,tilted?height:0),size=this.cellSize,seen=new Set();
-  const box=new THREE.Box3(new THREE.Vector3(-width,.22,-length),new THREE.Vector3(width,height,length));
-  const inverse=new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.pitch||0,pose.heading,pose.roll||0,'YXZ')).invert();
-  const local=v=>new THREE.Vector3(v.x-pose.x,v.y-pose.y,v.z-pose.z).applyQuaternion(inverse);
+  const radius=Math.hypot(width,length,tilted?height:0),size=this.cellSize;
+  const {seen,box,triangle,inverse,angles,center}=this.scratch;
+  seen.clear();center.set(pose.x,pose.y,pose.z);
+  box.min.set(-width,.22,-length);box.max.set(width,height,length);
+  inverse.setFromEuler(angles.set(pose.pitch||0,pose.heading,pose.roll||0,'YXZ')).invert();
   for(let x=Math.floor((pose.x-radius)/size);x<=Math.floor((pose.x+radius)/size);x++)for(let z=Math.floor((pose.z-radius)/size);z<=Math.floor((pose.z+radius)/size);z++){
    for(const t of this.cells.get(`${x},${z}`)||[]){
     if(!t.wall||seen.has(t)||(!tilted&&(t.maxY<pose.y+.22||t.minY>pose.y+height)))continue;seen.add(t);
-    const triangle=new THREE.Triangle(local(t.a),local(t.b),local(t.c));
+    triangle.a.copy(t.a).sub(center).applyQuaternion(inverse);
+    triangle.b.copy(t.b).sub(center).applyQuaternion(inverse);
+    triangle.c.copy(t.c).sub(center).applyQuaternion(inverse);
     // Small kerbs and mesh lips are traversable; keep fences/buildings solid.
     if(Math.max(triangle.a.y,triangle.b.y,triangle.c.y)<.38)continue;
     if(box.intersectsTriangle(triangle)){this.lastObstacle=t.name;this.lastObstacleNormal=t.normal;this.lastObstacleTriangle=t;return true;}

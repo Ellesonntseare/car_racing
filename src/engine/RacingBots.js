@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {getGLB,buildCarModel,vehicleBounds,disposeOwnedResources} from './assets.js';
+import {vehicleDetail} from './Performance.js';
 import {WheelRig} from './WheelRig.js';
 import {CARS} from '../assets/catalog.js';
 import {RACING_LINES} from '../assets/racingLines.js';
@@ -24,7 +25,7 @@ export class RacingBots {
    const wheelRig=new WheelRig(model,car.id);
    const driver=new RaceDriver({profile:wheelRig.profile,line:this.line,world:this.world,car,width:halfWidth,
     startDistance:-(index+1)*10,speedLimit:22+index*1.5,keepOnRoad:false});
-   const bot={car,group,wheelRig,halfWidth,driver,
+   const bot={car,group,detail:vehicleDetail(model),wheelRig,halfWidth,driver,
     distance:driver.distance,finishTime:null};
    this.bots.push(bot);this.scene.add(group);
    this.place(bot,0);
@@ -36,10 +37,11 @@ export class RacingBots {
   bot.group.rotation.set(state.pitch||0,state.heading,state.roll||0,'YXZ');
   bot.wheelRig.animate(state,this.world,bot.group,dt);
  }
- update(dt,started){
+ update(dt,started,player){
   if(!this.active||!started)return;
   this.elapsed+=dt;
   for(const [index,bot] of this.bots.entries()){
+   if(player)bot.detail(Math.hypot(player.x-bot.driver.state.x,player.z-bot.driver.state.z));
    if(bot.finishTime!==null)continue;
    bot.driver.step(dt);bot.distance=bot.driver.distance;
    if(bot.distance>=this.line.length*3){bot.finishTime=this.elapsed;bot.driver.state.speed=0;}
