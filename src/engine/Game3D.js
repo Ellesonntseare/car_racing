@@ -4,6 +4,7 @@ import { AudioEngine } from './AudioEngine.js';
 import { createVehicleState,vehicleStep,distance3,sanitizeControls } from '../shared/physics.js';
 import { CARS,MAPS,GARAGE,NOS,findCar,findMap } from '../assets/catalog.js';
 import { classifyDriveableMeshes,findTrackSpawn } from './road.js';
+import { CollisionInspector } from './CollisionInspector.js';
 import { TrackWorld } from './TrackWorld.js';
 import { FixedStepper } from '../shared/FixedStepper.js';
 import { Minimap } from './Minimap.js';
@@ -168,6 +169,8 @@ export class Game3D {
   this.clearNos();
   this.mapRoot.visible=this.view==='garage'||this.view==='drive';
   const metrics=normalizeScene(root,isGarage?GARAGE.span:chosen.span);
+  root.userData.mapRoot=true;
+  this.lastImpact=null;this.lastContact=null;
   this.allMeshes=prepMeshes(root);
   if(isGarage){
    const props=createGarageProps({
@@ -270,8 +273,7 @@ export class Game3D {
   this.distanceCull=[];
   const maxDistance=360;
   for(const mesh of this.allMeshes){
-   mesh.visible=true;
-   if(!mesh.isMesh)continue;
+   if(!mesh.visible||!mesh.isMesh)continue;
    const box=new THREE.Box3().setFromObject(mesh);
    const dimensions=box.getSize(new THREE.Vector3());
    // Huge track/terrain meshes must remain visible: they can extend under the car.
@@ -425,7 +427,14 @@ export class Game3D {
     Object.assign(this.state,{x:result.x,y:result.y,z:result.z,heading:result.heading});
     this.roadPitch=result.pitch||0;this.roadRoll=result.roll||0;
     this.state.pitch=this.roadPitch;this.state.roll=this.roadRoll;
-    if(result.blocked)this.lastContact=result.reason; else if(Math.hypot(result.x-previous.x,result.z-previous.z)>.001)this.lastContact='on road';
+    if(result.blocked||result.sliding){
+     this.lastContact=result.reason;
+     this.lastImpact={triangle:result.impact?.triangle,detail:[
+      this.map.id,this.loadedCarId,result.reason,result.impact?.mesh||'no supporting road',
+      [result.x,result.y,result.z].map(n=>n.toFixed(2)).join(', '),
+      Math.round(previous.speed*3.6)+' km/h',result.heading.toFixed(3)+' rad'
+     ].join(' | ')};
+    } else if(Math.hypot(result.x-previous.x,result.z-previous.z)>.001)this.lastContact='on road';
     if(result.blocked){this.state.speed=0;this.state.sideSlip=0;this.state.yawRate=0;this.state.nitroActive=false;}
     this.currentGround=this.state.y-.08;
    }
@@ -665,6 +674,11 @@ export class Game3D {
   const shadowTarget=this.carRoot.position.clone(),texel=180/this.sun.shadow.mapSize.x;
   shadowTarget.x=Math.round(shadowTarget.x/texel)*texel;shadowTarget.z=Math.round(shadowTarget.z/texel)*texel;
   this.sun.target.position.copy(shadowTarget);this.sun.position.copy(shadowTarget).add(this.sunOffset);
+  if(this.diagnosticEnabled&&this.view==='drive'&&this.trackWorld){
+   const refresh=!this.inspector||this.frame%10===0;
+   this.inspector??=new CollisionInspector(this.scene);
+   if(refresh)this.inspector.update(this.trackWorld,this.state,this.lastImpact?.triangle,this.wheelRig?.profile?.points);
+  }else if(this.inspector){this.inspector.dispose();this.inspector=null;}
   this.renderer.render(this.scene,this.camera);
   this.telemetryElapsed=(this.telemetryElapsed||0)+dt;
   if(this.telemetryElapsed>=.1){this.telemetryElapsed=0;this.onTelemetry({...this.state,speedKmh:Math.round(Math.abs(this.state.speed)*3.6),camera:this.cameraMode,lapTime:this.lapTracker?.running?this.lapTracker.elapsed:null,bestLap:this.lapTracker?.best?.time||null,lapEnabled:!!this.lapTracker&&!this.multiplayer,lapInvalid:!!this.lapTracker?.invalidLap,checkpoint:this.lapTracker?.nextCheckpoint??0,checkpointCount:this.lapTracker?.checkpoints.length??0,raceMode:this.raceMode,raceLaps:this.raceLaps,raceElapsed:this.raceElapsed,raceStandings:this.raceMode?this.raceStandings():[],redline:this.car?.drive?.redline||8000});}
@@ -692,9 +706,11 @@ export class Game3D {
    `Camera y: ${this.camera.position.y.toFixed(1)} | POV: ${this.cameraMode}`,
    `Car projected (x/y/z): ${v?.clip?.join(', ')||'unknown'}`,
    `Ready: ${this.driveReady} | Scene meshes: ${this.allMeshes?.length||0}`,
+   'Last impact: '+(this.lastImpact?.detail||'none'),
+   'Green road | Yellow terrain | Red wall | Pink impact | Blue tyres',
    `Road meshes: ${this.roadMeshes.length} | Contact: ${this.lastContact||'-'} | Edge protection: ${!!this.keepOnRoad}`,
    `If car remains hidden, send a screenshot of THIS overlay and the console.`
   ].join('\n');
  }
- destroy(){this.running=false;this.audio.dispose();this.resizeObserver.disconnect();this.clearPeers();this.clearRaceBots();this.clearCheckpoints();this.clearNos();for(const child of [...this.mapRoot.children])disposeOwnedResources(child);if(this.ghostCar)disposeOwnedResources(this.ghostCar);disposeOwnedResources(this.carRoot);this.garageReflection.dispose();this.renderer.dispose();}
+ destroy(){this.inspector?.dispose();this.running=false;this.audio.dispose();this.resizeObserver.disconnect();this.clearPeers();this.clearRaceBots();this.clearCheckpoints();this.clearNos();for(const child of [...this.mapRoot.children])disposeOwnedResources(child);if(this.ghostCar)disposeOwnedResources(this.ghostCar);disposeOwnedResources(this.carRoot);this.garageReflection.dispose();this.renderer.dispose();}
 }

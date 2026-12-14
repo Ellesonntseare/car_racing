@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import {collisionMode,invisible,terrain,wheelSupport} from './contact.js';
+
 // These source-atlas tiles were checked against the Country Woods PNG. They
 // contain half-tree sprites whose trunks lie at the maximum-U vertical edge.
 // A merged sprite mesh's transparent rectangle is not a physical wall.
@@ -18,9 +20,20 @@ export class TrackWorld {
   this.cellSize=cellSize;this.cells=new Map();this.triangleCount=0;this.roadTriangles=[];this.groundTriangles=[];
   const roadSet=new Set(roads),groundSet=new Set(groundMeshes),a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();
   for(const mesh of meshes){
+   const mode=collisionMode(mesh);
+   if(mode==='skip')continue;
+   const multi=Array.isArray(mesh.material);
+   const material=multi?null:mesh.material;
+   if(mode==='auto'&&invisible(material))continue;
+   const kind=terrain(mesh,material);
+   const range=mesh.geometry?.drawRange||{start:0,count:Infinity};
    const p=mesh.geometry?.attributes.position,index=mesh.geometry?.index;if(!p)continue;
    const foliage=treeTile(mesh),uv=mesh.geometry.attributes.uv;
    for(let i=0;i<(index?.count||p.count);i+=3){
+    if(mode==='auto'&&(i<range.start||i>=range.start+range.count))continue;
+    const group=multi?mesh.geometry.groups?.find(g=>i>=g.start&&i<g.start+g.count):null;
+    const mat=multi?mesh.material[group?.materialIndex]:material;
+    if(mode==='auto'&&multi&&(!mat||invisible(mat)))continue;
     a.fromBufferAttribute(p,index?index.getX(i):i).applyMatrix4(mesh.matrixWorld);
     b.fromBufferAttribute(p,index?index.getX(i+1):i+1).applyMatrix4(mesh.matrixWorld);
     c.fromBufferAttribute(p,index?index.getX(i+2):i+2).applyMatrix4(mesh.matrixWorld);
@@ -46,7 +59,7 @@ export class TrackWorld {
     const solidName=/barrier|fence|building|house|wall|rock|boulder|tree|pole|sign|lamp|gate|bridge|rail/i.test(mesh.name);
      const wall=!road&&!ground&&(Math.abs(normal.y)<.85||solidName);
      if(!road&&!ground&&!wall)continue;
-     const t={a:a.clone(),b:b.clone(),c:c.clone(),road,ground,wall,foliageTrunk:!!foliage,name:mesh.name,normal,minY:Math.min(a.y,b.y,c.y),maxY:Math.max(a.y,b.y,c.y)};
+     const t={surfaceType:road?'asphalt':multi?terrain(mesh,mat):kind,a:a.clone(),b:b.clone(),c:c.clone(),road,ground,wall,foliageTrunk:!!foliage,name:mesh.name,normal,minY:Math.min(a.y,b.y,c.y),maxY:Math.max(a.y,b.y,c.y)};
     this.triangleCount++;
     if(road)this.roadTriangles.push(t);
      if(ground)this.groundTriangles.push(t);
@@ -66,11 +79,12 @@ export class TrackWorld {
    if(Math.min(u,v,w)<-1e-5)continue;
    const height=u*a.y+v*b.y+w*c.y;
    if(!wide&&Math.abs(height-y)>3)continue;
-   if(!best||(wide?height>best.y:Math.abs(height-y)<Math.abs(best.y-y)))best={y:height,object:{name:t.name},normal:t.normal};
+   if(!best||(wide?height>best.y:Math.abs(height-y)<Math.abs(best.y-y)))best={y:height,surfaceType:t.surfaceType,object:{name:t.name},normal:t.normal};
   }
   return best;
  }
- support(pose,width=1.1,length=1.65,allowGround=false){
+ support(pose,width=1.1,length=1.65,allowGround=false,profile=null){
+  if(profile)return wheelSupport(this,pose,profile,allowGround);
   const cos=Math.cos(pose.heading),sin=Math.sin(pose.heading),heights=[];
   for(const [right,back] of [[0,0],[-width,-length],[width,-length],[-width,length],[width,length]]){
    const hit=this.surface(pose.x+cos*right+sin*back,pose.z-sin*right+cos*back,pose.y,false,allowGround);
@@ -79,15 +93,16 @@ export class TrackWorld {
   if(Math.max(...heights)-Math.min(...heights)>2.5)return null;
   return {y:heights[0]+.08,pitch:Math.atan2((heights[1]+heights[2]-heights[3]-heights[4])/2,length*2),roll:Math.atan2((heights[2]+heights[4]-heights[1]-heights[3])/2,width*2)};
  }
- blocked(pose,width=1.25,length=2.3){
+ blocked(pose,width=1.25,length=2.3,height=1.25){
   this.lastObstacle=null;this.lastObstacleNormal=null;this.lastObstacleTriangle=null;
-  const radius=Math.hypot(width,length),size=this.cellSize,seen=new Set();
-  const box=new THREE.Box3(new THREE.Vector3(-width,.22,-length),new THREE.Vector3(width,1.25,length));
+  const tilted=pose.pitch||pose.roll;
+  const radius=Math.hypot(width,length,tilted?height:0),size=this.cellSize,seen=new Set();
+  const box=new THREE.Box3(new THREE.Vector3(-width,.22,-length),new THREE.Vector3(width,height,length));
   const inverse=new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.pitch||0,pose.heading,pose.roll||0,'YXZ')).invert();
   const local=v=>new THREE.Vector3(v.x-pose.x,v.y-pose.y,v.z-pose.z).applyQuaternion(inverse);
   for(let x=Math.floor((pose.x-radius)/size);x<=Math.floor((pose.x+radius)/size);x++)for(let z=Math.floor((pose.z-radius)/size);z<=Math.floor((pose.z+radius)/size);z++){
    for(const t of this.cells.get(`${x},${z}`)||[]){
-    if(!t.wall||seen.has(t)||t.maxY<pose.y+.22||t.minY>pose.y+1.25)continue;seen.add(t);
+    if(!t.wall||seen.has(t)||(!tilted&&(t.maxY<pose.y+.22||t.minY>pose.y+height)))continue;seen.add(t);
     const triangle=new THREE.Triangle(local(t.a),local(t.b),local(t.c));
     // Small kerbs and mesh lips are traversable; keep fences/buildings solid.
     if(Math.max(triangle.a.y,triangle.b.y,triangle.c.y)<.38)continue;
@@ -96,24 +111,26 @@ export class TrackWorld {
   }
   return false;
  }
- move(previous,next,{keepOnRoad=false,width=1.1,length=1.65,allowSlide=false}={}){
+ move(previous,next,{keepOnRoad=false,width=1.1,length=1.65,allowSlide=false,profile=null}={}){
   const dx=next.x-previous.x,dz=next.z-previous.z,distance=Math.hypot(dx,dz);
   const turn=Math.atan2(Math.sin(next.heading-previous.heading),Math.cos(next.heading-previous.heading));
-  const steps=Math.max(1,Math.ceil(distance/.35),Math.ceil(Math.abs(turn)/.04));let accepted={...previous},sliding=false;
+  const steps=Math.max(1,Math.ceil(distance/.35),Math.ceil(Math.abs(turn)/.04));let accepted={...previous},sliding=false,impact=null;
   const attempt=pose=>{
-   const support=this.support(pose,width,length,!keepOnRoad);
+   const support=this.support(pose,width,length,!keepOnRoad,profile);
    if(!support)return {reason:'road edge'};
    // A terrain top within the vertical lookup range is not necessarily a
    // climbable step. Reject ledges instead of snapping onto their upper face.
    const maxStep=.38+Math.hypot(pose.x-accepted.x,pose.z-accepted.z)*.8;
    if(Math.abs(support.y-accepted.y)>maxStep)return {reason:'steep step'};
    Object.assign(pose,support);
-   return this.blocked(pose,width+.12,length+.6)?{reason:'obstacle',normal:this.lastObstacleNormal}: {pose};
+   const blocked=profile?this.blocked(pose,profile.halfWidth,profile.halfLength,profile.height-.08):this.blocked(pose,width+.12,length+.6);
+   return blocked?{reason:'obstacle',normal:this.lastObstacleNormal,triangle:this.lastObstacleTriangle,mesh:this.lastObstacle}: {pose};
   };
   for(let i=1;i<=steps;i++){
    const f=i/steps,pose={x:accepted.x+dx/steps,z:accepted.z+dz/steps,y:accepted.y,heading:previous.heading+turn*f};
    const result=attempt(pose);
    if(result.pose){accepted=result.pose;continue;}
+   if(result.mesh)impact=result;
    if(allowSlide&&result.reason==='obstacle'&&result.normal&&distance>0){
     const nx=result.normal.x,nz=result.normal.z,normalLength=nx*nx+nz*nz;
     if(normalLength>1e-6){
@@ -129,9 +146,9 @@ export class TrackWorld {
      }
     }
    }
-   return {...accepted,blocked:true,reason:result.reason};
+   return {...accepted,blocked:true,reason:result.reason,impact};
   }
-  return {...accepted,blocked:false,sliding,reason:sliding?'wall slide':undefined,
+  return {...accepted,blocked:false,sliding,impact,reason:sliding?'wall slide':undefined,
    motionScale:distance>0?Math.min(1,Math.hypot(accepted.x-previous.x,accepted.z-previous.z)/distance):1};
  }
 }

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {loadGeometry} from './geometry-audit.mjs';
@@ -12,7 +13,7 @@ const width=1.4,length=1.65,reports=[];
 // Reproductions of imported transparent tree rectangles crossing asphalt.
 const knownClearRoad={woods:[[259.955,54.357,602.197],[-13.718,56.012,734.313],[-637.12,45.584,94.138]]};
 for(const map of MAPS.filter(m=>!process.env.REDLINE_LAP_MAP||m.id===process.env.REDLINE_LAP_MAP)){
- const {meshes}=await loadGeometry('../Car Racing/'+map.file,map.span);
+ const {meshes}=await loadGeometry(path.join(process.env.REDLINE_LOCAL_ASSET_DIR||'../Car Racing',map.file),map.span);
  const classified=classifyDriveableMeshes(meshes,map.id);
  const world=new TrackWorld(meshes,classified.driveable,{groundMeshes:classified.ground||[]});
  const seen=new Set(),collisions=[],obstacles=new Map();let clear=0,unsupported=0,middleBlocked=0;

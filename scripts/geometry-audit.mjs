@@ -9,7 +9,8 @@ export async function loadGeometry(file,span){
   const view=json.bufferViews[json.images[i].bufferView];
   if(process.env.EXTRACT_TEXTURES)fs.writeFileSync(`audit-texture-${i}.png`,bin.subarray(view.byteOffset,view.byteOffset+view.byteLength));
  }
- json.materials=(json.materials||[]).map(m=>({name:m.name,doubleSided:true}));delete json.textures;delete json.images;
+ json.materials=(json.materials||[]).map(m=>({name:m.name,doubleSided:true,alphaMode:m.alphaMode,alphaCutoff:m.alphaCutoff,
+  pbrMetallicRoughness:{baseColorFactor:m.pbrMetallicRoughness?.baseColorFactor}}));delete json.textures;delete json.images;
  json.buffers[0].uri='data:application/octet-stream;base64,'+bin.toString('base64');
  globalThis.ProgressEvent??=class ProgressEvent{constructor(type,init){Object.assign(this,init);}};
  const gltf=await new GLTFLoader().parseAsync(JSON.stringify(json),'');
