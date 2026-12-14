@@ -21,9 +21,10 @@ export class RacingBots {
    const model=buildCarModel(gltf.scene,car.accent,0,car.modelHeading);
    const group=new THREE.Group();group.add(model,this.makeShadow());
    const halfWidth=Math.max(.85,Math.min(1.4,vehicleBounds(model).size.x*.48));
-   const driver=new RaceDriver({line:this.line,world:this.world,car,width:halfWidth,
+   const wheelRig=new WheelRig(model,car.id);
+   const driver=new RaceDriver({profile:wheelRig.profile,line:this.line,world:this.world,car,width:halfWidth,
     startDistance:-(index+1)*10,speedLimit:22+index*1.5,keepOnRoad:false});
-   const bot={car,group,wheelRig:new WheelRig(model,car.id),halfWidth,driver,
+   const bot={car,group,wheelRig,halfWidth,driver,
     distance:driver.distance,finishTime:null};
    this.bots.push(bot);this.scene.add(group);
    this.place(bot,0);

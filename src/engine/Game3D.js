@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getGLB,prepMeshes,normalizeScene,buildCarModel,repaintCar,carAppearanceSupport,vehicleBounds,ownResources,disposeOwnedResources } from './assets.js';
 import { AudioEngine } from './AudioEngine.js';
-import { createVehicleState,vehicleStep,distance3,sanitizeControls } from '../shared/physics.js';
+import { createVehicleState,vehicleStep,resolveContact,distance3,sanitizeControls } from '../shared/physics.js';
 import { CARS,MAPS,GARAGE,NOS,findCar,findMap } from '../assets/catalog.js';
 import { classifyDriveableMeshes,findTrackSpawn } from './road.js';
 import { CollisionInspector } from './CollisionInspector.js';
@@ -122,6 +122,7 @@ export class Game3D {
   if(carAudit.meshCount<1||carAudit.size.y<.03)throw new Error(`Car ${target.name} imported but its geometry is invisible or nearly flat. Inspect the GLB in Blender.`);
   this.carAudit=model.userData.vehicleAudit;
   this.wheelRig=new WheelRig(model,id);
+  this.carSource=gltf.scene;
   this.loadedCarId=target.id;
   this.garageCollection?.setSelected(id);
   this.setupLapTracker();
@@ -216,8 +217,9 @@ export class Game3D {
   this.roadSpawn=null;
   if(!isGarage){
    const canonical=RACING_ROUTES[chosen.id]?.spawn;
-   const contact=canonical&&this.trackWorld.support(canonical,1.15,1.65);
-   const spawn=contact&&!this.trackWorld.blocked({...canonical,...contact},1.27,2.25)?{...canonical,...contact,mesh:'circuit start'}:this.findSpawn();
+   const profile=this.wheelRig?.profile;
+   const contact=canonical&&this.trackWorld.support(canonical,1.15,1.65,false,profile);
+   const spawn=contact&&!this.trackWorld.blocked({...canonical,...contact},profile?.halfWidth??1.27,profile?.halfLength??2.25,(profile?.height??1.33)-.08)?{...canonical,...contact,mesh:'circuit start'}:this.findSpawn();
    if(!spawn||spawn.warning){
     throw new Error(`No reliable road surface found in ${chosen.name}. The map GLB must include a drivable, upward-facing road mesh; run CHECK_REDLINE_ASSETS.bat, then inspect the map in Blender.`);
    }
@@ -307,6 +309,7 @@ export class Game3D {
  applySpawn(spawn){
   this.state.x=spawn.x;this.state.z=spawn.z;this.state.y=spawn.y;
   this.state.heading=spawn.heading||0;this.currentGround=spawn.y-.1;
+  this.wheelRig?.rest();this.state.tyres=spawn.tyres;
   this.state.steer=0;this.state.yawRate=0;this.roadPitch=0;this.roadRoll=0;
   this.previousState={...this.state,pitch:0,roll:0};this.renderState={...this.state};
   this.stepper?.reset();
@@ -402,7 +405,9 @@ export class Game3D {
  refreshGhost(){
   if(this.ghostCar)disposeOwnedResources(this.ghostCar);this.ghostCar=null;this.ghostWheelRig=null;
   if(!this.lapTracker?.best||!this.model)return;
-  this.ghostCar=cloneSkeleton(this.model);
+  this.ghostCar=new THREE.Group();
+  const ghostModel=buildCarModel(this.carSource,this.tint,0,this.car.modelHeading);
+  this.ghostCar.add(ghostModel);
   this.ghostCar.traverse(n=>{
    if(!n.isMesh)return;
    n.material=(Array.isArray(n.material)?n.material:[n.material]).map(m=>{
@@ -412,18 +417,18 @@ export class Game3D {
    n.castShadow=false;n.receiveShadow=false;
    if(n.skeleton)ownResources(n,n.skeleton);
   });
-  this.ghostWheelRig=new WheelRig(this.ghostCar,this.loadedCarId);
+  this.ghostWheelRig=new WheelRig(ghostModel,this.loadedCarId);
   this.ghostCar.visible=false;this.scene.add(this.ghostCar);
  }
  updateCar(dt){
-  const simulationCar={...this.car,acceleration:this.car.acceleration+this.tuning.engine*.24,handling:this.car.handling+this.tuning.handling*.3,brake:this.car.brake+this.tuning.brakes*.25,speedBonus:this.tuning.engine*4};
+  const simulationCar={...this.car,wheelbase:this.wheelRig?.profile.wheelbase,acceleration:this.car.acceleration+this.tuning.engine*.24,handling:this.car.handling+this.tuning.handling*.3,brake:this.car.brake+this.tuning.brakes*.25,speedBonus:this.tuning.engine*4};
   if(this.view==='drive'&&this.driveReady&&!this.loadingDrive&&!this.paused&&(!this.raceStart||Date.now()>=this.raceStart)){
    if(this.raceMode){this.raceElapsed+=dt;this.raceBots?.update(dt,true);}
    const previous={...this.state};
    vehicleStep(this.state,this.input,simulationCar,dt);
    if(this.trackWorld){
     const width=Math.max(.85,Math.min(1.4,(this.carAudit?.dimensions?.[0]||2.5)*.48));
-    const result=this.trackWorld.move(previous,this.state,{keepOnRoad:this.keepOnRoad,width,allowSlide:true});
+    const result=this.trackWorld.move(previous,this.state,{keepOnRoad:this.keepOnRoad,width,allowSlide:true,profile:this.wheelRig?.profile});
     Object.assign(this.state,{x:result.x,y:result.y,z:result.z,heading:result.heading});
     this.roadPitch=result.pitch||0;this.roadRoll=result.roll||0;
     this.state.pitch=this.roadPitch;this.state.roll=this.roadRoll;
@@ -435,7 +440,7 @@ export class Game3D {
       Math.round(previous.speed*3.6)+' km/h',result.heading.toFixed(3)+' rad'
      ].join(' | ')};
     } else if(Math.hypot(result.x-previous.x,result.z-previous.z)>.001)this.lastContact='on road';
-    if(result.blocked){this.state.speed=0;this.state.sideSlip=0;this.state.yawRate=0;this.state.nitroActive=false;}
+    resolveContact(this.state,result);
     this.currentGround=this.state.y-.08;
    }
    if(this.lapTracker&&!this.multiplayer){
@@ -477,7 +482,7 @@ export class Game3D {
   // Sample the interpolated render position too: delaying slope rotation makes
   // the nose cut through uphill asphalt even when simulation contact is valid.
   const width=Math.max(.85,Math.min(1.4,(this.carAudit?.dimensions?.[0]||2.5)*.48));
-  const contact=this.view==='drive'&&this.trackWorld?.support(this.renderState,width,1.65,!this.keepOnRoad);
+  const contact=this.view==='drive'&&this.trackWorld?.support(this.renderState,width,1.65,!this.keepOnRoad,this.wheelRig?.profile);
   this.visualPitch=contact?.pitch??this.roadPitch??0;
   this.visualRoll=contact?.roll??this.roadRoll??0;
   if(contact){this.renderState.y=contact.y;this.carRoot.position.y=contact.y;}
@@ -487,15 +492,14 @@ export class Game3D {
    const ghost=this.view==='drive'&&!this.multiplayer?this.lapTracker?.ghostPose():null;
    this.ghostCar.visible=!!ghost;
    if(ghost){
-    const contact=this.trackWorld?.support(ghost,width,1.65,!this.keepOnRoad);
+    const contact=this.trackWorld?.support(ghost,width,1.65,!this.keepOnRoad,this.ghostWheelRig?.profile);
     const y=contact?.y??ghost.y;
     this.ghostCar.position.set(ghost.x,y,ghost.z);this.ghostCar.rotation.set(contact?.pitch??ghost.pitch??0,ghost.heading,contact?.roll??ghost.roll??0,'YXZ');
     this.ghostWheelRig?.animate({...ghost,y},this.trackWorld,this.ghostCar,dt);
    }
   }
   for(const flame of this.flames){flame.visible=this.view==='drive'&&this.state.nitroActive;flame.scale.y=1.2+Math.sin(performance.now()*.04)*.23;}
-  // Do not roll the wheels through the road to simulate body suspension.
-  if(this.model)this.model.rotation.z=0;
+  if(this.view!=='drive'&&this.model?.position.y)this.wheelRig?.rest();
   this.audio.update(this.view==='drive'?Math.abs(this.state.speed):0,this.input.throttle,this.state.nitroActive,this.state.rpm,this.car?.drive?.redline);
   if(this.view==='drive'&&this.frame%3===0)this.minimap?.draw(this.renderState,{
    checkpoints:this.multiplayer?[]:this.lapTracker?.checkpoints||[],visited:this.lapTracker?.visited||0,
@@ -656,7 +660,7 @@ export class Game3D {
   const target=peer.interpolator.sample(performance.now())||peer.target;
   peer.group.position.x=target.x;peer.group.position.z=target.z;
   const pose={x:target.x,z:target.z,y:target.y,heading:target.heading};
-  const contact=this.trackWorld?.support(pose,peer.halfWidth,1.65,!this.keepOnRoad);
+  const contact=this.trackWorld?.support(pose,peer.halfWidth,1.65,!this.keepOnRoad,peer.wheelRig.profile);
   const center=contact?null:this.trackWorld?.surface(pose.x,pose.z,pose.y,false,!this.keepOnRoad);
   peer.group.position.y=contact?.y??(center?center.y+.08:peer.target.y);
   peer.group.rotation.set(contact?.pitch||0,pose.heading,contact?.roll||0,'YXZ');
@@ -706,6 +710,7 @@ export class Game3D {
    `Camera y: ${this.camera.position.y.toFixed(1)} | POV: ${this.cameraMode}`,
    `Car projected (x/y/z): ${v?.clip?.join(', ')||'unknown'}`,
    `Ready: ${this.driveReady} | Scene meshes: ${this.allMeshes?.length||0}`,
+   'Tyres: '+(this.state.tyres?.join(' / ')||'-'),
    'Last impact: '+(this.lastImpact?.detail||'none'),
    'Green road | Yellow terrain | Red wall | Pink impact | Blue tyres',
    `Road meshes: ${this.roadMeshes.length} | Contact: ${this.lastContact||'-'} | Edge protection: ${!!this.keepOnRoad}`,

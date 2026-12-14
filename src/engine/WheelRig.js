@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { vehicleProfile,tyreHit } from './contact.js';
 import { ownResources } from './assets.js';
 
 const WHEELS={
@@ -55,6 +56,7 @@ export class WheelRig {
    // group a pivot at its actual axle, preserving its world transform.
    visual.updateMatrixWorld(true);
    nodes=nodes.map(node=>{
+    if(!node)return null;
     const center=new THREE.Box3().setFromObject(node).getCenter(new THREE.Vector3());
     const pivot=new THREE.Group();pivot.position.copy(visual.worldToLocal(center.clone()));visual.add(pivot);pivot.attach(node);return pivot;
    });
@@ -65,16 +67,40 @@ export class WheelRig {
    if(!node)return;
    const world=model.worldToLocal(node.getWorldPosition(new THREE.Vector3()));
    const localQ=modelQ.clone().multiply(node.getWorldQuaternion(new THREE.Quaternion())).invert();
-   const parentQ=modelQ.clone().multiply(node.parent.getWorldQuaternion(new THREE.Quaternion())).invert();
+   // Convert metres along the vehicle up-axis into the imported node's
+   // parent units. Exporters may store positions in cm or scaled bones.
+   const toParent=node.parent.matrixWorld.clone().invert().multiply(model.matrixWorld);
    const axisSpin=AXLE.clone().applyQuaternion(localQ).normalize();
    const axisSteer=UP.clone().applyQuaternion(localQ).normalize();
-   const axisLift=UP.clone().applyQuaternion(parentQ).normalize();
+   const axisLift=new THREE.Vector3().setFromMatrixColumn(toParent,1);
    this.wheels.push({node,front:world.z<0,x:world.x,z:world.z,y:world.y,
-    radius:carId==='bentley'?.37:carId==='ccxr'&&i>=2?.38:.35,
+    radius:world.y>=.26&&world.y<=.46?world.y:(carId==='bentley'?.37:carId==='ccxr'&&i>=2?.38:.35),
     axisSpin,axisSteer,axisLift,baseQ:node.quaternion.clone(),basePos:node.position.clone(),travel:0});
   });
+  this.profile=vehicleProfile(model,this.wheels);
+  this.spin=new THREE.Quaternion();this.turn=new THREE.Quaternion();
+  this.baseWorld=new THREE.Vector3();this.centerNow=new THREE.Vector3();
+  this.pitch=0;this.roll=0;this.heave=0;
+ }
+ rest(){
+  this.model.position.y=0;this.model.rotation.set(0,0,0);
+  this.pitch=this.roll=this.heave=0;
+  for(const w of this.wheels){w.node.position.copy(w.basePos);w.node.quaternion.copy(w.baseQ);}
  }
  animate(state,track,carRoot,dt){
+  // Keep the simulation datum for saved laps and online poses. Remove its
+  // 8 cm clearance from the already floor-normalized visual model.
+  if(track&&carRoot!==this.model){
+   const limit=THREE.MathUtils.clamp;
+   const spring=1-Math.exp(-10*dt);
+   const accel=limit(state.longitudinalAccel||0,-15,15);
+   const lateral=limit((state.yawRate||0)*(state.speed||0),-15,15);
+   this.pitch+=(accel*.00165-this.pitch)*spring;
+   this.roll+=(lateral*.002-this.roll)*spring;
+   this.heave+=(-Math.abs(accel)*.0009-this.heave)*spring;
+   this.model.position.y=-.08+this.heave;
+   this.model.rotation.set(this.pitch,0,this.roll,'YXZ');
+  }
   if(!this.wheels.length)return;
   const angle=state.wheelAngle||0,steer=state.steer||0;
   // Contact locations use the vehicle's matrix, not its wheel descendants.
@@ -85,17 +111,21 @@ export class WheelRig {
   // Their original Y can differ slightly between front and rear tires.
   for(const wheel of this.wheels){
    const node=wheel.node;
-   const spin=new THREE.Quaternion().setFromAxisAngle(wheel.axisSpin,angle*(.35/wheel.radius));
-   const turn=new THREE.Quaternion().setFromAxisAngle(wheel.axisSteer,wheel.front?-steer*.35:0);
+   const spin=this.spin.setFromAxisAngle(wheel.axisSpin,angle*(.35/wheel.radius));
+   const turn=this.turn.setFromAxisAngle(wheel.axisSteer,wheel.front?-steer*.35:0);
    node.quaternion.copy(wheel.baseQ).multiply(turn).multiply(spin);
    node.position.copy(wheel.basePos);
    if(track){
-    const baseWorld=new THREE.Vector3(wheel.x,0,wheel.z).applyMatrix4(carRoot.matrixWorld);
-    const hit=track.surface(baseWorld.x,baseWorld.z,state.y,false,true);
-    const centerNow=new THREE.Vector3(wheel.x,wheel.y,wheel.z).applyMatrix4(this.model.matrixWorld);
-    const desired=hit?hit.y+wheel.radius:baseWorld.y+wheel.radius;
-    const delta=THREE.MathUtils.clamp(desired-centerNow.y,-.18,.18);
-    wheel.travel+=(delta-wheel.travel)*(1-Math.exp(-18*dt));
+    const baseWorld=this.baseWorld.set(wheel.x,0,wheel.z).applyMatrix4(carRoot.matrixWorld);
+    const hit=tyreHit(track,baseWorld.x,baseWorld.z,state.y,true);
+    const centerNow=this.centerNow.set(wheel.x,wheel.y,wheel.z).applyMatrix4(this.model.matrixWorld);
+    // Solve along suspension travel, with no lag on the tyre itself.
+    // Use the road plane so the tyre is tangent even on a bank.
+    const n=hit?.normal||UP,up=this.model.matrixWorld.elements;
+    const projection=n.x*up[4]+n.y*up[5]+n.z*up[6];
+    const separation=n.x*(centerNow.x-baseWorld.x)+n.y*(centerNow.y-(hit?.y??baseWorld.y-.08))+n.z*(centerNow.z-baseWorld.z);
+    const delta=Math.abs(projection)>.35?(Math.sign(n.y)*wheel.radius-separation)/projection:0;
+    wheel.travel=THREE.MathUtils.clamp(delta,-.22,.22);
     node.position.copy(wheel.basePos).addScaledVector(wheel.axisLift,wheel.travel);
    }
   }

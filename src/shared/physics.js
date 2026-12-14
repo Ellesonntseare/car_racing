@@ -6,6 +6,31 @@ export function sanitizeControls(input={}) {
   const n=v => Math.min(1,Math.max(-1,Number.isFinite(+v) ? +v : 0));
   return { steer:n(input.steer), throttle:Math.max(0,n(input.throttle)), brake:Math.max(0,n(input.brake)), drift:!!input.drift, nitro:!!input.nitro };
 }
+// Arcade coefficients relative to dry asphalt [traction, rolling resistance].
+const surfaces={asphalt:[1,0],shoulder:[.81,.65],grass:[.56,1.6],gravel:[.71,1.1],dirt:[.76,.9],sand:[.48,2.6]};
+export function resolveContact(state,contact){
+ if(contact.tyres)state.tyres=contact.tyres;
+ if(!contact.blocked&&!contact.sliding)return;
+ const normal=contact.impact?.normal;
+ if(normal){
+  const magnitude=Math.hypot(normal.x,normal.z);
+  if(magnitude>.001){
+   const nx=normal.x/magnitude,nz=normal.z/magnitude;
+   const sin=Math.sin(state.heading),cos=Math.cos(state.heading);
+   const forward=-sin*nx-cos*nz,right=cos*nx-sin*nz;
+   const approach=state.speed*forward+state.sideSlip*right;
+   const restitution=contact.blocked&&Math.abs(approach)>4?.12:0;
+   const impulse=approach*(1+restitution);
+   state.speed=(state.speed-impulse*forward)*.97;
+   state.sideSlip=(state.sideSlip-impulse*right)*.88;
+   if(contact.blocked&&Math.hypot(state.speed,state.sideSlip)<.25)state.speed=state.sideSlip=0;
+   state.yawRate=(state.yawRate||0)*.65;
+   if(contact.blocked)state.nitroActive=false;
+   return;
+  }
+ }
+ if(contact.blocked){state.speed=0;state.sideSlip=0;state.yawRate=0;state.nitroActive=false;}
+}
 export function vehicleStep(state, rawControls={}, car={}, dt=1/60) {
   const v=state; const c=sanitizeControls(rawControls);
   dt=Math.max(0,Math.min(dt,0.05));
@@ -23,8 +48,13 @@ export function vehicleStep(state, rawControls={}, car={}, dt=1/60) {
   const peak=drive.peak||redline*.75,band=redline*.43;
   const torque=.7+.4*Math.exp(-(((v.rpm-peak)/band)**2));
   const gearPull=1.25-.35*(v.gear-1)/Math.max(1,gears-1);
-  const acceleration=(8.6+((car.acceleration||8)-7)*1.7)*torque*gearPull*(v.shiftLeft>0?.12:1);
-  const braking=14+((car.brake||7)-7)*1.2;
+  let traction=1,resistance=0;
+  if(v.tyres?.length)for(const kind of v.tyres){
+   const [grip,loss]=surfaces[kind]||surfaces.asphalt;
+   traction+=(grip-1)/v.tyres.length;resistance+=loss/v.tyres.length;
+  }
+  const acceleration=traction*(8.6+((car.acceleration||8)-7)*1.7)*torque*gearPull*(v.shiftLeft>0?.12:1);
+  const braking=traction*(14+((car.brake||7)-7)*1.2);
   const canNitro=c.nitro && c.throttle>0.05 && c.brake<.01 && v.nitro>0.3 && v.speed>4;
   v.pickupBoost=Math.max(0,(v.pickupBoost||0)-dt);
   const boost=(canNitro ? 1.8 : 1)*(v.pickupBoost>0?1.35:1);
@@ -42,6 +72,7 @@ export function vehicleStep(state, rawControls={}, car={}, dt=1/60) {
    if(c.throttle>.01)v.speed=v.speed<0?Math.min(0,v.speed+braking*c.throttle*dt):v.speed+acceleration*c.throttle*boost*Math.max(.18,1-.78*(v.speed/cap)**2)*dt;
    else v.speed=Math.sign(v.speed)*Math.max(0,Math.abs(v.speed)-drag*dt);
   }
+  if(resistance)v.speed=Math.sign(v.speed)*Math.max(0,Math.abs(v.speed)-resistance*(.35+Math.abs(v.speed)*.06)*dt);
   const forwardCap=cap*(canNitro?1.14:v.pickupBoost>0?1.08:1);
   // An expired boost removes extra engine pull, not the car's momentum. Above
   // the current cap, shed overspeed with drag while retaining stronger braking.
@@ -50,11 +81,11 @@ export function vehicleStep(state, rawControls={}, car={}, dt=1/60) {
   // Progressive steering and a speed-dependent grip limit prevent instant spins.
   const steerRate=Math.abs(c.steer)<Math.abs(v.steer||0)?16:10.5;
   v.steer=(v.steer||0)+(c.steer-(v.steer||0))*(1-Math.exp(-steerRate*dt));
-  const speed=Math.abs(v.speed),grip=11.7+(car.handling||8)*.36;
+  const speed=Math.abs(v.speed),grip=traction*(11.7+(car.handling||8)*.36);
   v.drifting=!!(c.drift&&v.speed>8&&Math.abs(v.steer)>.15);
   const angle=v.steer*.56/(1+speed/38);
   const yawLimit=grip/Math.max(speed,4)*(v.drifting?1.45:1);
-  const targetYaw=Math.max(-yawLimit,Math.min(yawLimit,-v.speed/2.7*Math.tan(angle)));
+  const targetYaw=Math.max(-yawLimit,Math.min(yawLimit,-v.speed/(car.wheelbase||2.7)*Math.tan(angle)));
   v.yawRate=(v.yawRate||0)+(targetYaw-(v.yawRate||0))*(1-Math.exp(-(v.drifting?7:16)*dt));
   if(speed<.05)v.yawRate=0;
   const slipTarget=v.drifting?v.steer*speed*.16:0;
